@@ -103,8 +103,8 @@ fun CameraScreen(
         val currencyConverterState by currencyConverterState.collectAsStateWithLifecycle()
         val capturedImage by capturedImageState.collectAsStateWithLifecycle()
         val isProcessing by isProcessing.collectAsStateWithLifecycle()
-        val isAiScannerEnabled by isAiScannerEnabled.collectAsStateWithLifecycle()
-        val isAiAvailable by isAiAvailable.collectAsStateWithLifecycle()
+//        val isAiScannerEnabled by isAiScannerEnabled.collectAsStateWithLifecycle()
+//        val isAiAvailable by isAiAvailable.collectAsStateWithLifecycle()
 
         var showOverlay by remember { mutableStateOf(true) }
         val snackbarHostState = remember { SnackbarHostState() }
@@ -208,11 +208,11 @@ fun CameraScreen(
                                 // Content draws behind the top bar; keep the toggles below it.
                                 .padding(top = topBarHeight + Dimens.paddingMedium)
                         ) {
-                            ScannerToggleSwitch(
-                                isAiEnabled = isAiScannerEnabled,
-                                enabled = isAiAvailable && !isProcessing,
-                                onToggle = ::setAiScannerEnabled
-                            )
+//                            ScannerToggleSwitch(
+//                                isAiEnabled = isAiScannerEnabled,
+//                                enabled = isAiAvailable && !isProcessing,
+//                                onToggle = ::setAiScannerEnabled
+//                            )
                             if (showImageViewerUi) {
                                 OverlayToggleSwitch(
                                     showConverted = showOverlay,
@@ -224,7 +224,7 @@ fun CameraScreen(
                         }
 
                         if (isProcessing) {
-                            LoadingOverlay()
+                            LoadingOverlay(onCancel = ::cancelProcessing)
                         }
                     }
                 }
@@ -473,11 +473,11 @@ fun CameraViewer(
 }
 
 @Composable
-fun LoadingOverlay() {
+fun LoadingOverlay(onCancel: () -> Unit = {}) {
     Dialog(
-        onDismissRequest = {},
+        onDismissRequest = onCancel,
         properties = DialogProperties(
-            dismissOnBackPress = false,
+            dismissOnBackPress = true,
             dismissOnClickOutside = false
         )
     ) {

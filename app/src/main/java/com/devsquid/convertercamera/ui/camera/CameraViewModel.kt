@@ -3,6 +3,8 @@ package com.devsquid.convertercamera.ui.camera
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.util.Log
@@ -15,8 +17,6 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.devsquid.convertercamera.business.AITextScanner
-import com.devsquid.convertercamera.business.FrameVoter
-import com.devsquid.convertercamera.business.HybridScanner
 import com.devsquid.convertercamera.business.MLKitTextScanner
 import com.devsquid.convertercamera.business.PriceConverter
 import com.devsquid.convertercamera.business.TextScanner
@@ -28,9 +28,8 @@ import com.devsquid.convertercamera.ui.CurrencyListItemData
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.prompt.GenerativeModel
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -40,12 +39,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import java.math.BigDecimal
 
 class CameraViewModel(
     private val sessionRepository: SessionRepository,
     private val mlKitTextScanner: MLKitTextScanner,
-    private val aiTextScanner: HybridScanner,
+    private val aiTextScanner: AITextScanner,
     private val generativeModel: GenerativeModel,
     private val priceConverter: PriceConverter,
     private val camera: Camera
@@ -130,23 +131,32 @@ class CameraViewModel(
         aiTextScanner.close()
     }
 
-    /**
-     * Re-runs recognition on the currently displayed image with the selected scanner. Only the
-     * displayed frame is kept after capture, so this is a single-frame scan (no burst voting).
-     */
+    /** Re-runs recognition on the currently displayed image with the selected scanner. */
     private fun rescan(image: Bitmap, useAi: Boolean) {
-        viewModelScope.launch {
+        processingJob = viewModelScope.launch {
             _isProcessing.update { true }
             try {
                 val scanner = if (useAi) aiTextScanner else mlKitTextScanner
                 val result = recognize { scanner.recognizePrices(image) }
                 // Ignore the result if the image was cleared or replaced while scanning.
                 if (_capturedImageState.value !== image) return@launch
-                publishVoted(listOf(result))
+                publish(result)
+            } catch (e: CancellationException) {
+                // Cancelled: keep the current overlays and put the switch back to match them.
+                _isAiScannerEnabled.update { !useAi }
+                throw e
             } finally {
                 _isProcessing.update { false }
             }
         }
+    }
+
+    /** The running capture or rescan, if any; see [cancelProcessing]. */
+    private var processingJob: Job? = null
+
+    /** Cancels the running capture or rescan (e.g. on system back). */
+    fun cancelProcessing() {
+        processingJob?.cancel()
     }
 
 
@@ -164,57 +174,86 @@ class CameraViewModel(
     }
 
     /**
-     * Captures a short burst and votes on the recognized prices across frames, so a sporadic
-     * misread in one frame (e.g. "￥74" read as "474") is corrected by the others. The first
-     * frame is the one displayed, as soon as it has been captured; overlay boxes are in its
-     * coordinates and appear once processing finishes. The AI scanner is slow, so it uses a
-     * single frame.
-     *
-     * Captures are sequential (ImageCapture takes one picture at a time), but each frame's OCR
-     * starts in its own coroutine as soon as it is captured, overlapping with the next capture.
-     * Voting runs once every frame has finished.
+     * Captures one frame and recognizes its prices with the selected scanner (ML Kit reads it
+     * twice, see [MLKitTextScanner]). The frame is displayed as soon as it has been decoded;
+     * overlays appear once recognition finishes.
      */
     fun captureImage() {
-        viewModelScope.launch {
-            _isProcessing.update { true }
+        processingJob = viewModelScope.launch {
             try {
-                val useAi = _isAiScannerEnabled.value
-                val scanner = if (useAi) aiTextScanner else mlKitTextScanner
-                val frameCount = if (useAi) 1 else BURST_FRAME_COUNT
+                val scanner = if (_isAiScannerEnabled.value) aiTextScanner else mlKitTextScanner
 
-                val frames = coroutineScope {
-                    val pending = mutableListOf<Deferred<List<ScannedTextData>>>()
-                    for (i in 0 until frameCount) {
-                        val image = try {
-                            camera.captureImage()
-                        } catch (e: ImageCaptureException) {
-                            Log.e(TAG, "Capture $i of $frameCount failed", e)
-                            null
-                        } ?: break
-                        // Show frame 0 right away; overlays are added once processing finishes.
-                        if (i == 0) _capturedImageState.update { image.toUprightBitmap() }
-                        pending += async { recognize(scanner, image) }
-                    }
-                    // awaitAll keeps capture order, so frame 0 stays the voting reference.
-                    pending.awaitAll()
-                }
-                if (frames.isNotEmpty()) publishVoted(frames)
-                // An image was captured but nothing was recognized on it.
+                _isProcessing.update { true }
+                captureAndScan(scanner)
+
                 if (_capturedImageState.value != null && _overlays.value.isEmpty()) {
                     _noPriceTagsFound.send(Unit)
                 }
+
+            } catch (e: CancellationException) {
+                clearCapturedImage()
+                throw e
             } finally {
                 _isProcessing.update { false }
             }
         }
     }
 
-    private fun ImageProxy.toUprightBitmap(): Bitmap {
-        val rotationDegrees = imageInfo.rotationDegrees
-        val rawBitmap = toBitmap()
-        if (rotationDegrees == 0) return rawBitmap
-        val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
-        return Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
+
+    /**
+     * Captures one frame, shows it, and publishes the prices [scanner] finds on it. The display
+     * decode runs in parallel with recognition: the frame's JPEG is copied out first (a memcpy),
+     * because the scanner closes the frame once it has decoded it.
+     */
+    private suspend fun captureAndScan(scanner: TextScanner) = coroutineScope {
+        val image = try {
+            camera.captureImage()
+        } catch (e: ImageCaptureException) {
+            Log.e(TAG, "Capture failed", e)
+            null
+        } ?: return@coroutineScope
+        showForDisplay(image)
+        publish(recognize { scanner.recognizePrices(image) })
+    }
+
+    /**
+     * Decodes [image] for display off the main thread and publishes it when ready. Must be called
+     * before the frame is handed to a scanner, which closes it.
+     */
+    private fun CoroutineScope.showForDisplay(image: ImageProxy) {
+        val rotationDegrees = image.imageInfo.rotationDegrees
+        val jpeg = image.jpegBytesOrNull()
+        if (jpeg == null) {
+            // Not JPEG (unusual for ImageCapture): decode now, while the frame is still open.
+            _capturedImageState.value = image.toUprightBitmap()
+            return
+        }
+        launch {
+            val display = withContext(Dispatchers.Default) { decodeUpright(jpeg, rotationDegrees) }
+            if (display == null) Log.e(TAG, "Could not decode the captured JPEG for display")
+            _capturedImageState.value = display
+        }
+    }
+
+    private fun ImageProxy.toUprightBitmap(): Bitmap = toBitmap().rotated(imageInfo.rotationDegrees)
+
+    /** The frame's JPEG bytes, or null if it isn't a JPEG. Doesn't consume or close the frame. */
+    private fun ImageProxy.jpegBytesOrNull(): ByteArray? {
+        if (format != ImageFormat.JPEG) return null
+        val buffer = planes[0].buffer.duplicate().apply { rewind() }
+        return ByteArray(buffer.remaining()).also { buffer.get(it) }
+    }
+
+    /** Decodes a camera JPEG (not yet rotated, like [ImageProxy.toBitmap]) into an upright bitmap. */
+    private fun decodeUpright(jpeg: ByteArray, rotationDegrees: Int): Bitmap? =
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.rotated(rotationDegrees)
+
+    /** This bitmap rotated clockwise by [degrees]; the unrotated original is recycled. */
+    private fun Bitmap.rotated(degrees: Int): Bitmap {
+        if (degrees == 0) return this
+        val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
+        return Bitmap.createBitmap(this, 0, 0, width, height, matrix, true)
+            .also { if (it !== this) recycle() }
     }
 
     fun refreshData(scannedTextData: List<OverlayText>): List<OverlayText> {
@@ -222,7 +261,7 @@ class CameraViewModel(
         scannedTextData.forEach {
             newTextData.add(
                 it.copy(
-                    replacementText = priceConverter
+                    replacementText = it.sign + priceConverter
                         .convertPrice(it.originalValue)
                         .format(priceConverter.toIsoCode()),
                     // The source currency may have changed (e.g. swapped), so re-check.
@@ -233,9 +272,6 @@ class CameraViewModel(
         return newTextData
     }
 
-    private suspend fun recognize(scanner: TextScanner, image: ImageProxy): List<ScannedTextData> =
-        recognize { scanner.recognizePrices(image) }
-
     private suspend fun recognize(block: suspend () -> List<ScannedTextData>): List<ScannedTextData> =
         try {
             block()
@@ -245,34 +281,23 @@ class CameraViewModel(
             emptyList()
         }
 
-    private fun publishVoted(frames: List<List<ScannedTextData>>) {
+    /** Shows [results] as the overlays for the current image. */
+    private fun publish(results: List<ScannedTextData>) {
         val fromIsoCode = priceConverter.fromIsoCode()
-        val voted = FrameVoter(minVotes = frames.size / 2 + 1).vote(
-            frames.map { frame ->
-                frame.map {
-                    FrameVoter.Detection(
-                        box = FrameVoter.Box(it.rect.left, it.rect.top, it.rect.right, it.rect.bottom),
-                        value = it.originalValue,
-                        payload = it
-                    )
-                }
-            }
-        )
-        _overlays.update {
-            voted.map { (box, data, _) ->
-                OverlayText(
-                    id = data.id,
-                    rectInBitmapCoords = RectF(box.left, box.top, box.right, box.bottom),
-                    originalText = data.originalText,
-                    replacementText = data.replacementText,
-                    originalValue = data.originalValue,
-                    converted = true,
-                    hidden = data.likelyNotPrice,
-                    possibleMisread = isPossibleYenSignMisread(data.originalValue, fromIsoCode)
-                )
-            }
-        }
+        _overlays.update { results.map { it.toOverlayText(fromIsoCode) } }
     }
+
+    private fun ScannedTextData.toOverlayText(fromIsoCode: String) = OverlayText(
+        id = id,
+        rectInBitmapCoords = RectF(rect),
+        originalText = originalText,
+        replacementText = replacementText,
+        originalValue = originalValue,
+        converted = true,
+        hidden = likelyNotPrice,
+        possibleMisread = isPossibleYenSignMisread(originalValue, fromIsoCode),
+        sign = sign,
+    )
 
     fun setOverlayHidden(id: String, hidden: Boolean) {
         _overlays.update { boxes ->
@@ -296,9 +321,6 @@ class CameraViewModel(
 
     companion object {
         private const val TAG = "CameraViewModel"
-
-        /** Captures per tap for the ML Kit scanner; an odd count avoids tied votes. */
-        private const val BURST_FRAME_COUNT = 3
     }
 }
 
@@ -311,5 +333,7 @@ data class OverlayText(
     val converted: Boolean,
     val hidden: Boolean = false,
     /** The value may contain a misread ¥ (see [isPossibleYenSignMisread]); drawn in red. */
-    val possibleMisread: Boolean = false
+    val possibleMisread: Boolean = false,
+    /** "-" or "+" printed before the price, kept in front of [replacementText]. */
+    val sign: String = "",
 )

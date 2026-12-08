@@ -27,6 +27,11 @@ interface TextScanner {
         val originalValue: BigDecimal,
         val originalText: String,
         val replacementText: String,
-        val likelyNotPrice: Boolean
+        val likelyNotPrice: Boolean,
+        /**
+         * "-" or "+" printed before the price (discounts, add-ons), else "". [originalValue] is
+         * the unsigned amount; the sign is prefixed to [replacementText].
+         */
+        val sign: String = "",
     )
 }

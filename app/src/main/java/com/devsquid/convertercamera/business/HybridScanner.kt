@@ -129,8 +129,9 @@ class HybridScanner(
             rect = rect,
             originalValue = finalValue,
             originalText = corrected?.first ?: elementText,
-            replacementText = priceConverter.convertPrice(finalValue).format(priceConverter.toIsoCode()),
+            replacementText = sign + priceConverter.convertPrice(finalValue).format(priceConverter.toIsoCode()),
             likelyNotPrice = verdict?.let { !it.p } ?: likelyNotPrice,
+            sign = sign,
         )
     }
 

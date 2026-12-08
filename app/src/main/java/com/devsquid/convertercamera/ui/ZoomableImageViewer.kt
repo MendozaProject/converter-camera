@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -39,6 +40,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.devsquid.convertercamera.ui.camera.OverlayText
 import com.devsquid.convertercamera.ui.theme.Dimens
@@ -210,8 +212,6 @@ fun OverlayTextBox(
     onPriceTapped: (OverlayText) -> Unit,
     onPriceLongTapped: (OverlayText) -> Unit,
 ) {
-    // Follow the theme's text style (font family etc.). The font size is derived from the box
-    // height below, so drop the theme's fixed line height to avoid clipping the scaled text.
     // Values that may include a misread ¥ are drawn red so the user double-checks them.
     val containerColor =
         if (data.possibleMisread) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.secondaryContainer
@@ -243,13 +243,8 @@ fun OverlayTextBox(
 
     val shape = RoundedCornerShape(Dimens.cornerRadiusSmall)
 
-    Text(
-        text = data.replacementText,
-        // When hidden, the text is transparent so it still sizes the box but isn't drawn.
-        color = if (data.hidden) Color.Transparent else contentColor,
-        style = baseStyle.copy(fontSize = targetFontSize),
-        softWrap = false,
-        textAlign = TextAlign.Center,
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
             // Anchor the label's right edge to the right edge of the recognized text rect.
             .layout { measurable, constraints ->
@@ -258,9 +253,7 @@ fun OverlayTextBox(
                     placeable.place((right - placeable.width).roundToInt(), top.roundToInt())
                 }
             }
-            .height(
-                height = with(density) { boxHeightPx.toDp() + Dimens.spacingMedium }
-            )
+            .height(height = with(density) { boxHeightPx.toDp() + Dimens.spacingMedium })
             .combinedClickable(
                 onClick = { onPriceTapped(data) },
                 onLongClick = { onPriceLongTapped(data) }
@@ -268,7 +261,10 @@ fun OverlayTextBox(
             .then(
                 if (data.hidden) {
                     // Faint marker so a hidden label can be found and long-pressed to show again.
-                    Modifier.background(color = Color.White.copy(alpha = HIDDEN_OVERLAY_ALPHA), shape = shape)
+                    Modifier.background(
+                        color = Color.White.copy(alpha = HIDDEN_OVERLAY_ALPHA),
+                        shape = shape
+                    )
                 } else {
                     Modifier
                         .background(
@@ -276,15 +272,20 @@ fun OverlayTextBox(
                             shape = shape
                         )
                 }
-            )
-            .padding(horizontal = Dimens.spacingMedium, vertical = Dimens.spacingTiny)
-            .graphicsLayer {
+            ).graphicsLayer {
                 scaleX = scaleFactor
                 scaleY = scaleFactor
                 transformOrigin = TransformOrigin.Center
             }
-    )
-
+    ) {
+        Text(
+            text = data.replacementText,
+            color = if (data.hidden) Color.Transparent else contentColor,
+            style = baseStyle.copy(fontSize = targetFontSize),
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = Dimens.spacingMedium, vertical = 0.dp)
+        )
+    }
 }
 
 @Preview(showBackground = true)
