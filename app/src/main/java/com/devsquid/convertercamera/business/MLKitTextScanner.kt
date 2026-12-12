@@ -29,8 +29,9 @@ import kotlin.coroutines.resumeWithException
  * The Latin recognizer has no glyphs for CJK currency markers such as 円/元/원 and tends to read
  * them as a similar-looking digit or letter (e.g. "1000円" -> "10007"). To avoid that, the
  * recognizer is chosen from the source currency's script ([OcrScript.forCurrency]); every
- * non-Latin model also recognizes Latin text. Any non-ASCII prefix or suffix left on a price
- * is then removed by [cleanPriceText] before parsing.
+ * non-Latin model also recognizes Latin text. Any prefix or suffix left on a price is then
+ * removed by [cleanPriceText] before parsing; if it contained letters ("1000yen", "500g"), the
+ * price is flagged by [isLikelyNotPrice].
  *
  * Every image is read twice, as [GrayMode.LUMA] and as [GrayMode.DARKEST_CHANNEL], and the
  * results merged ([mergePasses]): luma reads dark text and text on colored tags; darkest channel
@@ -404,18 +405,8 @@ class MLKitTextScanner(
         recognizers.clear()
     }
 
+    /** Helpers exposed for tests and [HybridScanner]. Constants live in ScannerConstants.kt. */
     companion object {
-        /** Contrast multiplier around mid-grey (1.0 = unchanged). */
-        private const val CONTRAST = 1.5f
-
-        /** Luma (0..255) -> contrast-stretched grey, precomputed so the per-pixel loop is a lookup. */
-        private val CONTRAST_LUT = ByteArray(256) { luma ->
-            ((luma - 128) * CONTRAST + 128).toInt().coerceIn(0, 255).toByte()
-        }
-
-        /** Luma first: it is the reference, and wins when both passes read the same spot differently. */
-        private val PASSES = listOf(GrayMode.LUMA, GrayMode.DARKEST_CHANNEL)
-
         /**
          * Merges OCR passes over the *same* frame into one list: a price found by any pass is kept,
          * and one found by several passes at the same spot is kept once. When passes read the same
@@ -438,25 +429,6 @@ class MLKitTextScanner(
                 .vote(passes.map { pass -> pass.map { FrameVoter.Detection(box(it), value(it), it) } })
                 .map { it.payload }
 
-        /** Elements ML Kit is less sure of than this are ignored. */
-        private const val MIN_ELEMENT_CONFIDENCE = 0.6f
-
-        /** Strength of the Laplacian sharpening (0 = none). Too high amplifies sensor noise. */
-        private const val SHARPEN_AMOUNT = 0.6f
-
-        /**
-         * Longest side, in pixels, of the image passed to ML Kit. Full camera frames (~4000px) are
-         * far more than text recognition needs; 2048 keeps small price digits well above ML Kit's
-         * recommended minimum character height while cutting pixel count roughly 4x.
-         */
-        private const val MAX_OCR_DIMENSION = 2048
-
-        /**
-         * JPEG decode sampling stops before the longer side drops below this, so a ~4000px frame
-         * decodes at half size (~2000px) rather than a quarter (~1000px, too small for small text).
-         */
-        private const val MIN_SAMPLED_DIMENSION = MAX_OCR_DIMENSION * 3 / 4
-
         /**
          * Picks how much to shrink a JPEG while decoding it.
          *
@@ -469,34 +441,6 @@ class MLKitTextScanner(
             while (longSide / (sample * 2) >= MIN_SAMPLED_DIMENSION) sample *= 2
             return sample
         }
-
-        /**
-         * Prefix/suffix characters to drop: everything except ASCII letters, ASCII digits and the
-         * decimal/grouping separators. Removes 円, 元, 원, ¥, €, $, (税込) and similar, but keeps
-         * ASCII letters so non-prices like "A4" stay malformed, and keeps separators so ".99"
-         * stays malformed instead of turning into 99.
-         */
-        private val leadingAffix = Regex("""^[^0-9A-Za-z.,·]+""")
-        private val trailingAffix = Regex("""[^0-9A-Za-z.,·]+$""")
-
-        /**
-         * Characters that mean a negative amount (discount, refund) before a price. Checked after
-         * NFKC, which already maps the full-width "－" and small "﹣" to "-".
-         * - "-" hyphen-minus and "−" minus sign
-         * - "‐" hyphen, "‑" non-breaking hyphen, "‒" figure dash, "–" en dash: typeset or
-         *   OCR'd stand-ins for a minus
-         * - "▲" and "△": the Japanese convention for a negative amount ("▲500円" = 500 yen off)
-         *
-         * Not included: "—" em dash (used as a decorative separator, "— 500") and "▼"/"▽",
-         * which mark a decrease on some tags but a highlight or bullet on others.
-         */
-        private val MINUS_CHARS = setOf('-', '−', '‐', '‑', '‒', '–', '▲', '△')
-
-        /**
-         * Characters that mean an added amount (add-on, surcharge) before a price. NFKC already
-         * maps "＋", "﹢" and "⁺" to "+".
-         */
-        private val PLUS_CHARS = setOf('+')
 
         /**
          * Finds the sign printed before a price. Looks in the prefix [cleanPriceText] strips, so a
@@ -520,11 +464,12 @@ class MLKitTextScanner(
 
         /**
          * Prepares OCR text for [TextParser]: NFKC-normalizes it so full-width digits and
-         * separators (e.g. "１，０００") become ASCII, then strips the currency prefix or suffix.
+         * separators (e.g. "１，０００") become ASCII, then strips any prefix or suffix around
+         * the number: currency symbols and attached text alike.
          *
-         * @param raw the OCR element's text, e.g. "￥1,200" or "980円(税込)".
-         * @return the number part, e.g. "1,200" or "980". ASCII letters and separators are kept,
-         *   so non-prices like "A4" or ".99" still fail to parse.
+         * @param raw the OCR element's text, e.g. "￥1,200", "980円(税込)" or "1000yen".
+         * @return the number part, e.g. "1,200", "980" or "1000". Separators are kept, so ".99"
+         *   still fails to parse.
          */
         internal fun cleanPriceText(raw: String): String =
             Normalizer.normalize(raw, Normalizer.Form.NFKC)
@@ -534,7 +479,7 @@ class MLKitTextScanner(
 
         /**
          * Heuristics for a number that parsed fine but is probably not a price. [raw] is the
-         * element's text; [previous] and [next] are the neighbouring elements on the same line,
+         * element's text; [previous] and [next] are the neighboring elements on the same line,
          * since ML Kit splits on whitespace ("20 %" arrives as two elements).
          *
          * Flags:
@@ -546,9 +491,9 @@ class MLKitTextScanner(
          * - a reference/quantity marker before it: "#12", "×2", "x 2", "Tel 0312", "Table 5", "第3"
          * - a leading zero on a whole number: "007", "0123" (IDs, codes)
          * - eight or more digits with no separators: barcodes, phone and order numbers
-         *
-         * Attached ASCII units ("500g", "2x") never get here: [cleanPriceText] keeps ASCII letters,
-         * so the parser already rejects them.
+         * - letters attached to the number, other than a currency word: "500g", "A4", "2x",
+         *   "1000yenx" ([cleanPriceText] strips them so the number still parses). Currency words
+         *   ("1000yen", "USD5", "US$12.99") count as a currency marker instead.
          *
          * @param raw the element's text.
          * @param previous the element before it on the same line, or null if it's the first.
@@ -564,7 +509,13 @@ class MLKitTextScanner(
             val prevToken = previous?.toToken()
             val nextToken = next?.toToken()
 
+            // Letters left after removing currency words are text mixed in with the number.
+            val hasAttachedText = listOf(prefix, suffix).any { affix ->
+                affix.replace(CURRENCY_WORD, "").any { it.isAlphabetLetter() }
+            }
+
             val hasCurrencyMarker = (prefix + suffix).any { it.isCurrencyMarker() } ||
+                CURRENCY_WORD.containsMatchIn(prefix) || CURRENCY_WORD.containsMatchIn(suffix) ||
                 prevToken?.isCurrencyToken() == true || nextToken?.isCurrencyToken() == true
 
             val isPercent = suffix.firstOrNull() in PERCENT_CHARS ||
@@ -576,7 +527,8 @@ class MLKitTextScanner(
             val hasReferenceBefore = prefix.any { it in REFERENCE_PREFIX_CHARS } ||
                 prevToken != null && (prevToken in REFERENCE_WORDS || prevToken.lastOrNull() == '#')
 
-            return isPercent ||
+            return hasAttachedText ||
+                isPercent ||
                 hasUnitAfter ||
                 hasReferenceBefore ||
                 (!hasCurrencyMarker && singleDecimal.containsMatchIn(core)) ||
@@ -584,18 +536,6 @@ class MLKitTextScanner(
                 leadingZero.containsMatchIn(core) ||
                 (core.length >= LONG_DIGIT_RUN && core.all { it in '0'..'9' })
         }
-
-        /** Last separator followed by exactly one digit: "5.3", "4,5", "1.234,5". */
-        private val singleDecimal = Regex("""[.,·]\d$""")
-        private val manyDecimals = Regex("""[.,·]\d{4,}$""")
-        /** Whole numbers starting with 0 ("007"); "0.50" is not matched. */
-        private val leadingZero = Regex("""^0\d""")
-        private const val LONG_DIGIT_RUN = 8
-
-        private val PERCENT_CHARS = setOf('%', '‰')
-
-        /** CJK currency markers that are not Unicode currency symbols (¥, ₩, $ etc. are). */
-        private val CJK_CURRENCY_CHARS = setOf('円', '元', '圆', '塊', '块', '원')
 
         /**
          * Checks whether a character marks a currency.
@@ -607,16 +547,29 @@ class MLKitTextScanner(
             this in CJK_CURRENCY_CHARS || Character.getType(this) == Character.CURRENCY_SYMBOL.toInt()
 
         /**
-         * Checks whether a whole OCR element is a currency marker, e.g. "¥" or "円" written apart
-         * from the number.
+         * Checks whether a character is a letter of an alphabetic script (Latin, Greek, Cyrillic),
+         * i.e. part of a word or unit such as "yen", "g" or "pcs". CJK characters are excluded:
+         * currency markers (円, 원) and counters (個) are handled separately, and annotations like
+         * "(税込)" don't make a price doubtful.
          *
-         * @receiver a token from [toToken].
-         * @return true if it is non-empty and every character is a currency marker.
+         * @receiver the character to check.
+         * @return true for letters below U+0530.
          */
-        private fun String.isCurrencyToken() = isNotEmpty() && all { it.isCurrencyMarker() }
+        private fun Char.isAlphabetLetter() = isLetter() && code < 0x0530
 
         /**
-         * Normalizes a neighbouring OCR element for comparison with the word and character lists.
+         * Checks whether a whole OCR element is a currency marker, e.g. "¥", "円" or "yen" written
+         * apart from the number.
+         *
+         * @receiver a token from [toToken].
+         * @return true if it is one of [CURRENCY_WORDS], or non-empty and every character is a
+         *   currency marker.
+         */
+        private fun String.isCurrencyToken() =
+            this in CURRENCY_WORDS || isNotEmpty() && all { it.isCurrencyMarker() }
+
+        /**
+         * Normalizes a neighboring OCR element for comparison with the word and character lists.
          *
          * @receiver the element's raw text, e.g. "(Tel:".
          * @return the text NFKC-normalized, trimmed and lowercased, with leading brackets and
@@ -626,40 +579,5 @@ class MLKitTextScanner(
             Normalizer.normalize(this, Normalizer.Form.NFKC).trim().lowercase()
                 .trimStart('(', '[')
                 .trimEnd('.', ':', ';', ',', ')', ']')
-
-        /** Units that may follow a number as a separate word (lowercase). */
-        private val UNIT_WORDS = setOf(
-            // weight / volume / length
-            "g", "kg", "mg", "lb", "lbs", "oz", "ml", "cl", "dl", "l", "ltr", "gal",
-            "mm", "cm", "m", "km", "in", "ft", "yd", "mi", "sqm", "sqft",
-            // energy / electrical / data
-            "cal", "kcal", "kj", "w", "kw", "kwh", "v", "mah", "hz", "ghz", "kb", "mb", "gb", "tb", "mp",
-            // speed / time / temperature
-            "mph", "kmh", "km/h", "rpm", "fps", "s", "sec", "min", "mins", "h", "hr", "hrs",
-            "day", "days", "yr", "yrs", "°", "°c", "°f",
-            // counts
-            "x", "pc", "pcs", "pk", "ct", "pt", "pts", "ppm",
-        )
-
-        /** Japanese/Chinese/Korean counters and units that follow a number ("3個", "10分", "2개"). */
-        private val COUNTER_CHARS = setOf(
-            // Japanese / Chinese counters
-            '個', '个', '本', '枚', '杯', '名', '人', '点', '件', '回', '次', '皿', '貫', '品', '玉', '冊', '台',
-            '匹', '頭', '羽', '足', '着', '組', '箱', '袋', '缶', '瓶', '粒', '切', '歳', '才', '位', '份',
-            // time, order, ratio, temperature, weight
-            '時', '分', '秒', '日', '月', '年', '週', '号', '番', '階', '楼', '度', '倍', '割', '斤', '克',
-            // Korean counters and units
-            '개', '명', '병', '잔', '인', '분', '시', '년', '월', '일', '회', '층', '번',
-        )
-
-        /** Characters before a number that mark it as a reference or quantity ("#12", "×2", "第3"). */
-        private val REFERENCE_PREFIX_CHARS = setOf('#', '×', '第')
-
-        /** Words before a number that mark it as a reference or quantity (lowercase). */
-        private val REFERENCE_WORDS = setOf(
-            "#", "x", "×", "no", "nr", "tel", "phone", "fax", "qty", "table", "page", "p", "vol",
-            "room", "rm", "gate", "seat", "order", "id", "ref", "invoice", "receipt", "item",
-            "数量", "電話", "番号", "卓", "席", "第", "訂單", "수량", "전화",
-        )
     }
 }

@@ -39,6 +39,38 @@ class LikelyNotPriceTest {
     }
 
     @Test
+    fun attachedCurrencyWordsArePrices() {
+        price("1000yen")
+        price("1,000YEN")
+        price("500en")
+        price("1000yen)")
+        price("USD100")
+        price("US$12.99")
+        price("NT$300")
+        price("5.5yen")
+        price("5.5", next = "yen")
+        price("5.5", previous = "USD")
+    }
+
+    @Test
+    fun otherAttachedTextIsFlagged() {
+        notPrice("5len")
+        notPrice("end5")
+        notPrice("1000yenx")
+        notPrice("500g")
+        notPrice("A4")
+        notPrice("2x")
+        notPrice("(Tel:0312")
+    }
+
+    @Test
+    fun cjkTextAttachedIsNotFlagged() {
+        price("980円(税込)")
+        price("1,000円")
+        price("15,000원")
+    }
+
+    @Test
     fun manyDecimalPlaces() {
         notPrice("0.1234")
         notPrice("35.68950")

@@ -35,8 +35,21 @@ class CleanPriceTextTest {
 
 
     @Test
-    fun keepsAsciiLettersAndSeparatorsSoParserRejectsThem() {
-        assertEquals("A4", cleanPriceText("A4"))
+    fun stripsAttachedText() {
+        assertEquals("1000", cleanPriceText("1000yen"))
+        assertEquals("1,000", cleanPriceText("1,000YEN"))
+        assertEquals("1000", cleanPriceText("1000yen)"))
+        assertEquals("3.50", cleanPriceText("3.50EUR"))
+        assertEquals("100", cleanPriceText("USD100"))
+        assertEquals("12.99", cleanPriceText("US$12.99"))
+        assertEquals("500", cleanPriceText("500g"))
+        assertEquals("4", cleanPriceText("A4"))
+        // Text alone leaves nothing to parse.
+        assertEquals("", cleanPriceText("yen"))
+    }
+
+    @Test
+    fun keepsSeparatorsSoParserRejectsThem() {
         assertEquals(".99", cleanPriceText(".99"))
         assertEquals("1000.", cleanPriceText("1000.円"))
     }
