@@ -12,7 +12,9 @@ import kotlin.math.abs
  * the same value, which compensates for small hand movement between captures.
  *
  * - Detections are grouped across frames by position (at most one detection per frame per group).
- * - Each group's value is the one read most often; ties go to the earliest frame.
+ * - Each group's value is the one read most often by [Detection.trusted] detections, then by all
+ *   detections; ties go to the earliest frame. So a trusted reading always beats untrusted ones,
+ *   and within the winning value a trusted detection's payload is returned.
  * - Groups present in the reference frame are always kept, so the result is never sparser than a
  *   single capture. Groups the reference frame missed are kept only with [minVotes] frames.
  */
@@ -26,7 +28,16 @@ class FrameVoter(private val minVotes: Int) {
         fun offset(dx: Float, dy: Float) = Box(left + dx, top + dy, right + dx, bottom + dy)
     }
 
-    data class Detection<T>(val box: Box, val value: BigDecimal, val payload: T)
+    /**
+     * @property trusted false for a low-confidence reading: it is kept, but only wins a group's
+     *   vote when no trusted detection in the group disagrees.
+     */
+    data class Detection<T>(
+        val box: Box,
+        val value: BigDecimal,
+        val payload: T,
+        val trusted: Boolean = true
+    )
 
     data class Voted<T>(val box: Box, val payload: T, val votes: Int)
 
@@ -72,14 +83,17 @@ class FrameVoter(private val minVotes: Int) {
 
         return clusters.mapNotNull { cluster ->
             val inReference = cluster.members.first().frame == 0
-            // groupBy keeps insertion (frame) order, and maxBy returns the first maximum,
+            // groupBy keeps insertion (frame) order, and maxWith returns the first maximum,
             // so ties resolve to the value seen in the earliest frame.
             val (_, winners) = cluster.members
                 .groupBy { it.detection.value.stripTrailingZeros() }
                 .entries
-                .maxBy { it.value.size }
+                .maxWith(compareBy<Map.Entry<BigDecimal, List<Member<T>>>> { e ->
+                    e.value.count { it.detection.trusted }
+                }.thenBy { it.value.size })
             if (!inReference && winners.size < minVotes) return@mapNotNull null
-            Voted(box = cluster.box, payload = winners.first().detection.payload, votes = winners.size)
+            val payload = (winners.firstOrNull { it.detection.trusted } ?: winners.first()).detection.payload
+            Voted(box = cluster.box, payload = payload, votes = winners.size)
         }
     }
 

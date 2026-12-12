@@ -55,6 +55,50 @@ class MergePassesTest {
         assertEquals(listOf(hit("luma", 0f, 0f, 980)), result)
     }
 
+    private fun mergeTrusted(vararg passes: List<Hit>) = mergePasses(
+        passes.toList(),
+        box = { FrameVoter.Box(it.x, it.y, it.x + 60f, it.y + 20f) },
+        value = { BigDecimal(it.value) },
+        trusted = { !it.label.endsWith("?") }
+    )
+
+    @Test
+    fun confidentReadingBeatsEarlierLowConfidenceOne() {
+        val result = mergeTrusted(
+            listOf(hit("luma?", 0f, 0f, 380)),
+            listOf(hit("dark", 0f, 0f, 980)),
+        )
+        assertEquals(listOf(hit("dark", 0f, 0f, 980)), result)
+    }
+
+    @Test
+    fun confidentReadingBeatsSeveralLowConfidenceOnes() {
+        val result = mergeTrusted(
+            listOf(hit("luma?", 0f, 0f, 380)),
+            listOf(hit("dark", 0f, 0f, 980)),
+            listOf(hit("clahe?", 0f, 0f, 380)),
+        )
+        assertEquals(listOf(980), result.map { it.value })
+    }
+
+    @Test
+    fun confidentPayloadIsPreferredForTheSameValue() {
+        val result = mergeTrusted(
+            listOf(hit("luma?", 0f, 0f, 980)),
+            listOf(hit("dark", 1f, 0f, 980)),
+        )
+        assertEquals(listOf(hit("dark", 1f, 0f, 980)), result)
+    }
+
+    @Test
+    fun lowConfidenceOnlySpotsAreKept() {
+        val result = mergeTrusted(
+            listOf(hit("luma", 0f, 0f, 980)),
+            listOf(hit("dark?", 0f, 300f, 450)),
+        )
+        assertEquals(listOf(980, 450), result.map { it.value })
+    }
+
     @Test
     fun emptyPasses() {
         assertEquals(emptyList<Hit>(), merge(emptyList(), emptyList()))

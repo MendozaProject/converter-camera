@@ -22,6 +22,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.roundToInt
 
 /**
  * Price scanner backed by on-device ML Kit text recognition.
@@ -71,10 +72,15 @@ class MLKitTextScanner(
         val lineText: String,
         /** The value of the price*/
         val value: BigDecimal,
-        /** Result of the [isLikelyNotPrice] heuristics. */
+        /** Result of the [isLikelyNotPrice] heuristics, or true if not [confident]. */
         val likelyNotPrice: Boolean,
         /** "-" or "+" printed before the number (see [leadingSign]), else "". */
-        val sign: String = ""
+        val sign: String = "",
+        /**
+         * False if ML Kit's confidence was at or below [MIN_ELEMENT_CONFIDENCE]. Such candidates
+         * are flagged [likelyNotPrice] and lose to a confident reading of the same spot.
+         */
+        val confident: Boolean = true
     )
 
     /**
@@ -110,13 +116,15 @@ class MLKitTextScanner(
      * value (see [mergePasses]).
      *
      * @param passes each pass's candidates, most reliable pass first.
-     * @return one list with every candidate any pass found, duplicates removed.
+     * @return one list with every candidate any pass found, duplicates removed. A confident
+     *   reading of a spot beats any low-confidence one.
      */
     private fun mergeCandidatePasses(passes: List<List<PriceCandidate>>): List<PriceCandidate> =
         mergePasses(
             passes,
             box = { FrameVoter.Box(it.rect.left, it.rect.top, it.rect.right, it.rect.bottom) },
-            value = { it.value }
+            value = { it.value },
+            trusted = { it.confident }
         )
 
     /**
@@ -275,7 +283,8 @@ class MLKitTextScanner(
     /**
      * Prepares a camera frame for text recognition:
      * 1. Converts to grayscale ([mode]) – color carries no information for OCR and adds noise.
-     * 2. Applies a linear contrast stretch around mid-grey so text separates from the background.
+     * 2. Stretches contrast to this image's own grey range ([stretchLut]), so text separates from
+     *    the background whether the frame is dark, washed out or mid-grey.
      * 3. Sharpens with a 3x3 Laplacian kernel to crisp up glyph edges blurred by focus/motion.
      *
      * @receiver the image to enhance. Not modified or recycled.
@@ -288,8 +297,10 @@ class MLKitTextScanner(
         val pixels = IntArray(w * h)
         getPixels(pixels, 0, w, 0, 0, w, h)
 
-        // Pass 1: grayscale + contrast. Bytes instead of ints: a quarter of the memory.
+        // Pass 1: grayscale, plus a histogram for the contrast stretch. Bytes instead of ints:
+        // a quarter of the memory.
         val gray = ByteArray(w * h)
+        val histogram = IntArray(256)
         for (i in pixels.indices) {
             val p = pixels[i]
             val r = (p shr 16) and 0xFF
@@ -300,10 +311,15 @@ class MLKitTextScanner(
                 GrayMode.LUMA -> (r * 299 + g * 587 + b * 114) / 1000
                 GrayMode.DARKEST_CHANNEL -> minOf(r, g, b)
             }
-            gray[i] = CONTRAST_LUT[level]
+            gray[i] = level.toByte()
+            histogram[level]++
         }
 
-        // Pass 2: sharpen. Kernel = identity + amount * Laplacian:
+        // Pass 2: contrast stretch to this image's percentile range.
+        val lut = stretchLut(histogram)
+        for (i in gray.indices) gray[i] = lut[gray[i].toInt() and 0xFF]
+
+        // Pass 3: sharpen. Kernel = identity + amount * Laplacian:
         //  [ 0, -a,  0 ]
         //  [-a, 1+4a, -a]
         //  [ 0, -a,  0 ]
@@ -353,7 +369,8 @@ class MLKitTextScanner(
 
     /**
      * Finds every number in ML Kit's result that parses as an amount in the source currency.
-     * Elements below [MIN_ELEMENT_CONFIDENCE] and lines without a box are skipped.
+     * Lines without a box are skipped. Elements at or below [MIN_ELEMENT_CONFIDENCE] are kept but
+     * flagged [PriceCandidate.likelyNotPrice]: faint or low-contrast prices often land there.
      *
      * @receiver ML Kit's recognition result.
      * @param scaleBack factor mapping ML Kit's (downscaled) coordinates to the source image.
@@ -373,8 +390,7 @@ class MLKitTextScanner(
                 )
                 val elements = line.elements
                 elements.forEachIndexed { index, element ->
-                    if (element.confidence <= MIN_ELEMENT_CONFIDENCE)
-                        return@forEachIndexed
+                    val confident = element.confidence > MIN_ELEMENT_CONFIDENCE
                     val parsed = textParser.parsePriceText(cleanPriceText(element.text), convertFromIsoCode)
                     val value = parsed.value
                     if (parsed.status == TextParser.Status.MALFORMED || value == null)
@@ -386,12 +402,13 @@ class MLKitTextScanner(
                             elementText = element.text,
                             lineText = line.text,
                             value = value,
-                            likelyNotPrice = isLikelyNotPrice(
+                            likelyNotPrice = !confident || isLikelyNotPrice(
                                 raw = element.text,
                                 previous = elements.getOrNull(index - 1)?.text,
                                 next = elements.getOrNull(index + 1)?.text
                             ),
                             sign = leadingSign(element.text),
+                            confident = confident,
                         )
                     )
                 }
@@ -410,7 +427,8 @@ class MLKitTextScanner(
         /**
          * Merges OCR passes over the *same* frame into one list: a price found by any pass is kept,
          * and one found by several passes at the same spot is kept once. When passes read the same
-         * spot as different values, the earliest pass wins, so put the most reliable pass first.
+         * spot as different values, a [trusted] reading beats untrusted ones; otherwise the
+         * earliest pass wins, so put the most reliable pass first.
          *
          * Reuses [FrameVoter]'s position matching with `minVotes = 1`. Its frame alignment is a
          * no-op here: the passes come from the same image, so matching boxes don't move.
@@ -418,16 +436,68 @@ class MLKitTextScanner(
          * @param passes each pass's detections, most reliable pass first.
          * @param box returns a detection's box, used to match detections across passes.
          * @param value returns a detection's value, used to prefer same-value matches.
+         * @param trusted returns false for a low-confidence detection, which loses to any trusted
+         *   detection of a different value at the same spot.
          * @return the merged detections.
          */
         internal fun <T> mergePasses(
             passes: List<List<T>>,
             box: (T) -> FrameVoter.Box,
-            value: (T) -> BigDecimal
+            value: (T) -> BigDecimal,
+            trusted: (T) -> Boolean = { true }
         ): List<T> =
             FrameVoter(minVotes = 1)
-                .vote(passes.map { pass -> pass.map { FrameVoter.Detection(box(it), value(it), it) } })
+                .vote(passes.map { pass ->
+                    pass.map { FrameVoter.Detection(box(it), value(it), it, trusted(it)) }
+                })
                 .map { it.payload }
+
+        /**
+         * Builds a contrast-stretch lookup table from an image's grey-level histogram: the
+         * [STRETCH_CLIP_FRACTION] percentile maps to 0, the 1 - [STRETCH_CLIP_FRACTION] percentile
+         * to 255, linearly in between. Unlike a fixed curve around mid-grey, faint text in a light
+         * (or dark) image is spread out instead of being clipped along with its background.
+         *
+         * The gain is capped at [MAX_STRETCH_GAIN]: a narrower range is widened around its middle,
+         * so a nearly flat image isn't blown up into noise.
+         *
+         * @param histogram pixel count per grey level; 256 entries.
+         * @return grey level (0..255) -> stretched grey level; identity for an empty histogram.
+         */
+        internal fun stretchLut(histogram: IntArray): ByteArray {
+            val total = histogram.sum()
+            if (total == 0) return ByteArray(256) { it.toByte() }
+            val clip = (total * STRETCH_CLIP_FRACTION).toLong()
+
+            // Lowest level with more than `clip` pixels at or below it, and the mirror at the top.
+            var low = 0
+            var count = 0L
+            while (low < 255) {
+                count += histogram[low]
+                if (count > clip) break
+                low++
+            }
+            var high = 255
+            count = 0L
+            while (high > 0) {
+                count += histogram[high]
+                if (count > clip) break
+                high--
+            }
+
+            var lo = minOf(low, high).toFloat()
+            var hi = maxOf(low, high).toFloat()
+            val minRange = 255f / MAX_STRETCH_GAIN
+            if (hi - lo < minRange) {
+                val mid = (lo + hi) / 2
+                lo = mid - minRange / 2
+                hi = mid + minRange / 2
+            }
+            val gain = 255f / (hi - lo)
+            return ByteArray(256) { level ->
+                ((level - lo) * gain).roundToInt().coerceIn(0, 255).toByte()
+            }
+        }
 
         /**
          * Picks how much to shrink a JPEG while decoding it.

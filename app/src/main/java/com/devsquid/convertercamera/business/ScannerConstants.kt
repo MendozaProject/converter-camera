@@ -7,13 +7,18 @@ import com.devsquid.convertercamera.business.MLKitTextScanner.GrayMode
 
 // ---- Image preprocessing ----
 
-/** Contrast multiplier around mid-grey (1.0 = unchanged). */
-internal const val CONTRAST = 1.5f
+/**
+ * Fraction of pixels allowed to clip at each end of the percentile contrast stretch. Ignores a few
+ * specular highlights or deep shadows that would otherwise pin the range open. Kept small, since
+ * the text itself can be well under 1% of a frame.
+ */
+internal const val STRETCH_CLIP_FRACTION = 0.005f
 
-/** Luma (0..255) -> contrast-stretched grey, precomputed so the per-pixel loop is a lookup. */
-internal val CONTRAST_LUT = ByteArray(256) { luma ->
-    ((luma - 128) * CONTRAST + 128).toInt().coerceIn(0, 255).toByte()
-}
+/**
+ * Largest contrast gain the percentile stretch may apply (output range / input range). Stops an
+ * almost flat image (blank wall, out-of-focus frame) from turning sensor noise into speckle.
+ */
+internal const val MAX_STRETCH_GAIN = 4f
 
 /** Strength of the Laplacian sharpening (0 = none). Too high amplifies sensor noise. */
 internal const val SHARPEN_AMOUNT = 0.6f
@@ -23,8 +28,11 @@ internal val PASSES = listOf(GrayMode.LUMA, GrayMode.DARKEST_CHANNEL)
 
 // ---- OCR sizing and confidence ----
 
-/** Elements ML Kit is less sure of than this are ignored. */
-internal const val MIN_ELEMENT_CONFIDENCE = 0.6f
+/**
+ * Elements ML Kit is no more sure of than this are kept but flagged as likely not a price (hidden
+ * by default), and lose to a confident reading of the same spot in another pass.
+ */
+internal const val MIN_ELEMENT_CONFIDENCE = 0.5f
 
 /**
  * Longest side, in pixels, of the image passed to ML Kit. Full camera frames (~4000px) are

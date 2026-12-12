@@ -259,11 +259,12 @@ class CameraViewModel(
     fun refreshData(scannedTextData: List<OverlayText>): List<OverlayText> {
         val newTextData = mutableListOf<OverlayText>()
         scannedTextData.forEach {
+            val converted = priceConverter.convertPrice(it.originalValue)
+            // format() renders a non-positive amount as "null"; don't show those.
+            if (converted <= BigDecimal.ZERO) return@forEach
             newTextData.add(
                 it.copy(
-                    replacementText = it.sign + priceConverter
-                        .convertPrice(it.originalValue)
-                        .format(priceConverter.toIsoCode()),
+                    replacementText = it.sign + converted.format(priceConverter.toIsoCode()),
                     // The source currency may have changed (e.g. swapped), so re-check.
                     possibleMisread = isPossibleYenSignMisread(it.originalValue, priceConverter.fromIsoCode())
                 )
@@ -281,10 +282,15 @@ class CameraViewModel(
             emptyList()
         }
 
-    /** Shows [results] as the overlays for the current image. */
+    /**
+     * Shows [results] as the overlays for the current image. Results whose converted amount isn't
+     * positive (a "0" read off the tag, or a missing rate) are dropped: format() renders them as
+     * "null".
+     */
     private fun publish(results: List<ScannedTextData>) {
         val fromIsoCode = priceConverter.fromIsoCode()
-        _overlays.update { results.map { it.toOverlayText(fromIsoCode) } }
+        val displayable = results.filter { priceConverter.convertPrice(it.originalValue) > BigDecimal.ZERO }
+        _overlays.update { displayable.map { it.toOverlayText(fromIsoCode) } }
     }
 
     private fun ScannedTextData.toOverlayText(fromIsoCode: String) = OverlayText(
