@@ -6,6 +6,7 @@ import android.graphics.RectF
 import android.util.Log
 import androidx.camera.core.ImageProxy
 import com.devsquid.convertercamera.business.TextScanner.ScannedTextData
+import com.google.mlkit.genai.common.ExperimentalGenAiApi
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.prompt.GenerateContentRequest
 import com.google.mlkit.genai.prompt.GenerativeModel
@@ -59,6 +60,7 @@ class AITextScanner(
         return recognizePrices(bitmap)
     }
 
+    @OptIn(ExperimentalGenAiApi::class)
     override suspend fun recognizePrices(bitmap: Bitmap): List<ScannedTextData> {
         ensureModelAvailable()
 
@@ -109,6 +111,7 @@ class AITextScanner(
         )
     }
 
+    @OptIn(ExperimentalGenAiApi::class)
     private suspend fun ensureModelAvailable() {
         if (modelReady) return
         val status = generativeModel.checkStatus()

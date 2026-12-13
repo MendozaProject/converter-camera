@@ -7,6 +7,7 @@ import androidx.camera.core.ImageProxy
 import androidx.core.graphics.scale
 import com.devsquid.convertercamera.business.MLKitTextScanner.PriceCandidate
 import com.devsquid.convertercamera.business.TextScanner.ScannedTextData
+import com.google.mlkit.genai.common.ExperimentalGenAiApi
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.prompt.GenerateContentRequest
 import com.google.mlkit.genai.prompt.GenerativeModel
@@ -83,6 +84,7 @@ class HybridScanner(
     }
 
     /** Asks Gemini Nano about each candidate. Returns verdicts by index, or null on failure. */
+    @OptIn(ExperimentalGenAiApi::class)
     private suspend fun review(
         bitmap: Bitmap,
         candidates: List<PriceCandidate>,
@@ -174,6 +176,7 @@ class HybridScanner(
     /** Keeps OCR text from breaking the prompt's quoting or line structure. */
     private fun String.sanitized() = replace('"', '\'').replace('\n', ' ').take(MAX_LINE_CHARS)
 
+    @OptIn(ExperimentalGenAiApi::class)
     private suspend fun ensureModelAvailable() {
         if (modelReady) return
         val status = generativeModel.checkStatus()

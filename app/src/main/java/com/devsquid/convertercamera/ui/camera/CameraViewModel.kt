@@ -25,6 +25,7 @@ import com.devsquid.convertercamera.business.format
 import com.devsquid.convertercamera.business.isPossibleYenSignMisread
 import com.devsquid.convertercamera.database.SessionRepository
 import com.devsquid.convertercamera.ui.CurrencyListItemData
+import com.google.mlkit.genai.common.ExperimentalGenAiApi
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.prompt.GenerativeModel
 import kotlinx.coroutines.CancellationException
@@ -43,6 +44,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import java.math.BigDecimal
 
+@kotlin.OptIn(ExperimentalGenAiApi::class)
 class CameraViewModel(
     private val sessionRepository: SessionRepository,
     private val mlKitTextScanner: MLKitTextScanner,
@@ -84,21 +86,24 @@ class CameraViewModel(
 
 
     init {
-        viewModelScope.launch {
-            try {
-                val status = generativeModel.checkStatus()
-                @Suppress("DEPRECATION")
-                val structuredOutput = generativeModel.isStructuredOutputFeatureAvailable() == true
-                val available = status == FeatureStatus.AVAILABLE && structuredOutput
-                _isAiAvailable.update { available }
-                if (!available) {
+        if (false) {
+            viewModelScope.launch {
+                try {
+                    val status = generativeModel.checkStatus()
+                    @Suppress("DEPRECATION")
+                    val structuredOutput = generativeModel.isStructuredOutputFeatureAvailable()
+                    val available = status == FeatureStatus.AVAILABLE && structuredOutput
+                    _isAiAvailable.update { available }
+                    if (!available) {
+                        _isAiScannerEnabled.update { false }
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error checking AI availability", e)
+                    _isAiAvailable.update { false }
                     _isAiScannerEnabled.update { false }
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error checking AI availability", e)
-                _isAiAvailable.update { false }
-                _isAiScannerEnabled.update { false }
             }
+
         }
 
         viewModelScope.launch {
