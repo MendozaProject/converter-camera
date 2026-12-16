@@ -1,6 +1,5 @@
 package com.devsquid.convertercamera.ui.camera
 
-
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -35,6 +34,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.math.BigDecimal
 
+/**
+ * ViewModel for the camera content: binds the camera, captures a frame, recognizes the prices on
+ * it and exposes the result as converted overlays.
+ *
+ * All UI-facing state is published through a single [captureUiState], which is either the live
+ * preview ([CaptureUiState.Camera]) or a captured image with its overlays ([CaptureUiState.Viewer]).
+ *
+ * @param mlKitTextScanner Scanner currently used for price recognition.
+ * @param aiTextScanner Gemini Nano scanner; not used yet, only closed in [onCleared].
+ * @param priceConverter Converts recognized amounts into the selected target currency.
+ * @param camera Wrapper around the CameraX preview, capture and zoom controls.
+ */
 class CameraViewModel(
     private val mlKitTextScanner: MLKitTextScanner,
     private val aiTextScanner: AITextScanner,
@@ -43,6 +54,8 @@ class CameraViewModel(
 ): ViewModel() {
 
     private val _captureUiState = MutableStateFlow<CaptureUiState>(CaptureUiState.Camera())
+
+    /** The current camera or viewer state, including processing and error status. */
     val captureUiState: StateFlow<CaptureUiState> = _captureUiState
 
     /**
@@ -313,6 +326,12 @@ class CameraViewModel(
         camera.bindCamera(context, lifecycleOwner, previewView)
     }
 
+    /**
+     * The currency pair currently selected for conversion.
+     *
+     * @property fromCurrency The currency prices are read in (the source currency).
+     * @property toCurrencyData The currency prices are converted into (the target currency).
+     */
     data class CurrencyConverterState(
         val fromCurrency: CurrencyListItemData = CurrencyListItemData(),
         val toCurrencyData: CurrencyListItemData = CurrencyListItemData()
@@ -323,6 +342,17 @@ class CameraViewModel(
     }
 }
 
+/**
+ * A recognized price drawn on top of the captured image.
+ *
+ * @property id Unique id of the recognized price, used to show or hide it.
+ * @property rectInBitmapCoords Where the price was found, in the captured bitmap's pixel coordinates.
+ * @property originalValue The parsed price in the source currency.
+ * @property originalText The text as it was read from the image.
+ * @property replacementText The converted price text drawn in place of [originalText].
+ * @property converted True if [replacementText] holds a converted price.
+ * @property hidden True if the overlay is hidden; set initially for values that are likely not prices.
+ */
 data class OverlayText(
     val id: String,
     val rectInBitmapCoords: RectF,
@@ -337,15 +367,28 @@ data class OverlayText(
     val sign: String = "",
 )
 
-
-
+/**
+ * UI state of the camera content.
+ *
+ * @property processing True while a capture or price recognition is running.
+ * @property errorMsg Message to show the user, or an empty string if there is no error.
+ */
 sealed interface CaptureUiState {
     val processing: Boolean
     val errorMsg: String
+
+    /** The live camera preview is shown; no image has been captured or it was discarded. */
     data class Camera(
         override val processing: Boolean = false,
         override val errorMsg: String = ""
     ): CaptureUiState
+
+    /**
+     * A captured image is shown with its price overlays.
+     *
+     * @property image The captured frame, rotated upright.
+     * @property overlays The prices recognized on [image]; empty until recognition finishes.
+     */
     data class Viewer(
         val image: Bitmap,
         val overlays: List<OverlayText> = emptyList(),
@@ -353,80 +396,3 @@ sealed interface CaptureUiState {
         override val errorMsg: String = "",
     ) : CaptureUiState
 }
-
-
-//    private val _capturedImageState = MutableStateFlow<Bitmap?>(null)
-//    val capturedImageState = _capturedImageState.asStateFlow()
-
-/** One-shot event: a capture was processed but no price tags were recognized. */
-//    private val _noPriceTagsFound = Channel<Unit>(Channel.BUFFERED)
-//    val noPriceTagsFound: Flow<Unit> = _noPriceTagsFound.receiveAsFlow()
-//
-//    fun refreshData(scannedTextData: List<OverlayText>): List<OverlayText> {
-//        val newTextData = mutableListOf<OverlayText>()
-//        scannedTextData.forEach {
-//            val converted = priceConverter.convertPrice(it.originalValue)
-//            // format() renders a non-positive amount as "null"; don't show those.
-//            if (converted <= BigDecimal.ZERO) return@forEach
-//            newTextData.add(
-//                it.copy(
-//                    replacementText = it.sign + converted.format(priceConverter.toIsoCode()),
-//                    // The source currency may have changed (e.g. swapped), so re-check.
-//                    possibleMisread = isPossibleYenSignMisread(it.originalValue, priceConverter.fromIsoCode())
-//                )
-//            )
-//        }
-//        return newTextData
-//    }
-//
-/** Re-runs recognition on the currently displayed image with the selected scanner. */
-//    private fun rescan(image: Bitmap, useAi: Boolean) {
-//        processingJob = viewModelScope.launch {
-//            _captureUiState.value = CaptureUiState.Viewer(image = image, processing = true)
-//            try {
-//                val scanner = if (useAi) aiTextScanner else mlKitTextScanner
-//                val result = recognize { scanner.recognizePrices(image) }
-//                // Ignore the result if the image was cleared or replaced while scanning.
-//                if (_capturedImageState.value !== image) return@launch
-//                publish(image, result)
-//            } catch (e: CancellationException) {
-//                // Cancelled: keep the current overlays and put the switch back to match them.
-//                _isAiScannerEnabled.update { !useAi }
-//                _captureUiState.value = CaptureUiState.Error("An error occurred")
-//                throw e
-//            }
-//        }
-//    }
-
-//    private val _isAiScannerEnabled = MutableStateFlow(false)
-//    val isAiScannerEnabled: StateFlow<Boolean> = _isAiScannerEnabled.asStateFlow()
-//
-//    private val _isAiAvailable = MutableStateFlow(false)
-//    val isAiAvailable: StateFlow<Boolean> = _isAiAvailable.asStateFlow()
-//
-//    fun setAiScannerEnabled(enabled: Boolean) {
-//        if (_isAiScannerEnabled.value == enabled) return
-//        _isAiScannerEnabled.update { enabled }
-//        // Load Gemini Nano now so the first AI scan doesn't pay the model load cost.
-//        if (enabled) viewModelScope.launch { aiTextScanner.warmup() }
-//        _capturedImageState.value?.let { rescan(it, useAi = enabled) }
-//    }
-
-//    init {
-//            viewModelScope.launch {
-//                try {
-//                    val status = generativeModel.checkStatus()
-//                    @Suppress("DEPRECATION")
-//                    val structuredOutput = generativeModel.isStructuredOutputFeatureAvailable()
-//                    val available = status == FeatureStatus.AVAILABLE && structuredOutput
-//                    _isAiAvailable.update { available }
-//                    if (!available) {
-//                        _isAiScannerEnabled.update { false }
-//                    }
-//                } catch (e: Exception) {
-//                    Log.e(TAG, "Error checking AI availability", e)
-//                    _isAiAvailable.update { false }
-//                    _isAiScannerEnabled.update { false }
-//                }
-//            }
-//    }

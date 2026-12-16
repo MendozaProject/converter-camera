@@ -56,7 +56,7 @@ import com.devsquid.convertercamera.ui.camera.RationaleDialog
 import com.devsquid.convertercamera.ui.camera.SettingsDialog
 import com.devsquid.convertercamera.ui.dialog.PermissionStatus
 import com.devsquid.convertercamera.ui.dialog.rememberPermissionState
-import com.devsquid.convertercamera.ui.imageviewer.DisplayImage
+import com.devsquid.convertercamera.ui.camera.DisplayImage
 import com.devsquid.convertercamera.ui.theme.DarkGray
 import com.devsquid.convertercamera.ui.theme.Dimens
 import kotlinx.coroutines.CoroutineScope
@@ -85,7 +85,7 @@ fun AppFrame(
                 }
 
                 ContentState.CALCULATOR -> {
-                    // Do nothing
+                    // Not yet implemented
                 }
 
                 else -> onBack()
@@ -147,8 +147,6 @@ fun CaptureRoute(
     onClose: () -> Unit
 ) {
     val [status, requestPermission] = rememberPermissionState(Manifest.permission.CAMERA)
-//        val isAiScannerEnabled by isAiScannerEnabled.collectAsStateWithLifecycle()
-//        val isAiAvailable by isAiAvailable.collectAsStateWithLifecycle()
     when (status) {
         PermissionStatus.Granted -> {
             with(viewModel) {

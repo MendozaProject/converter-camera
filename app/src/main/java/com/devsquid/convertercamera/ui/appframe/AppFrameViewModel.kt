@@ -10,16 +10,28 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+/**
+ * ViewModel for the app frame that hosts the camera and calculator content. Owns the selected
+ * currency pair and which content is shown.
+ *
+ * @param sessionRepository Source of the selected currencies; also used to swap them.
+ * @param viewModelScope Scope the currency observation runs in.
+ */
 class AppFrameViewModel (
     private val sessionRepository: SessionRepository,
-    private val viewModelScope: CoroutineScope
+    viewModelScope: CoroutineScope
 ): ViewModel() {
 
     private val _currencyConverterState = MutableStateFlow(CurrencyConverterState())
+
+    /** The selected source and target currencies; updated whenever the session changes. */
     val currencyConverterState = _currencyConverterState.asStateFlow()
 
     private val _contentState = MutableStateFlow(ContentState.CAMERA)
+
+    /** The content currently shown in the frame. Starts as [ContentState.CAMERA]. */
     val contentState = _contentState.asStateFlow()
+
 
     init {
         viewModelScope.launch {
@@ -39,24 +51,29 @@ class AppFrameViewModel (
                             )
                         )
                     }
-                    // TODO Pass this logic on to the child views
-//                    _capturedImageState.let {
-//                        _overlays.update { refreshData(it) }
-//                    }
                 }
             }
         }
     }
 
+    /**
+     * Sets the current state of the App Frame content
+     *
+     * @param contentState  the content to display, Calculator or Camera
+     */
     fun setContentState(contentState: ContentState) {
         _contentState.value = contentState
     }
 
+    /**
+     * Swaps the active convert from and convert to currencies
+     */
     fun swapCurrencies() {
         sessionRepository.swapCurrency()
     }
 }
 
+/** The content the app frame can show. */
 enum class ContentState {
     CALCULATOR, CAMERA
 }

@@ -1,4 +1,4 @@
-package com.devsquid.convertercamera.ui.imageviewer
+package com.devsquid.convertercamera.ui.camera
 
 import android.graphics.Bitmap
 import android.graphics.RectF
@@ -49,9 +49,6 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.devsquid.convertercamera.R
-import com.devsquid.convertercamera.ui.camera.OverlayText
-import com.devsquid.convertercamera.ui.camera.OverlayToggleSwitch
-import com.devsquid.convertercamera.ui.camera.viewfinderBorder
 import com.devsquid.convertercamera.ui.theme.Dimens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch

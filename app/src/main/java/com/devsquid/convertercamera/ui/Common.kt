@@ -1,5 +1,12 @@
 package com.devsquid.convertercamera.ui
 
+/**
+ * Display data for one currency.
+ *
+ * @property isoCode ISO 4217 currency code, e.g. "JPY".
+ * @property name The currency's display name.
+ * @property currencySymbol The currency's symbol, e.g. "¥"; may be empty.
+ */
 data class CurrencyListItemData(
     val isoCode: String = "",
     val name: String = "",
