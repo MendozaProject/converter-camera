@@ -13,14 +13,27 @@ import com.google.mlkit.genai.prompt.GenerateContentRequest
 import com.google.mlkit.genai.prompt.GenerativeModel
 import com.google.mlkit.genai.prompt.ImagePart
 import com.google.mlkit.genai.prompt.TextPart
-import com.google.mlkit.genai.prompt.generateTypedContentRequest
-import com.google.mlkit.genai.schema.annotations.Generable
-import com.google.mlkit.genai.schema.annotations.Guide
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.math.BigDecimal
 import java.text.Normalizer
 import java.util.UUID
 import kotlin.math.roundToInt
+
+const val MAX_CANDIDATES = 30
+
+@Serializable
+data class CandidateReview(
+    val r: List<CandidateVerdict>,
+)
+
+@Serializable
+data class CandidateVerdict(
+    val i: Int,
+    val p: Boolean,
+    val v: String,
+)
 
 /**
  * [TextScanner] that combines ML Kit and Gemini Nano:
@@ -93,22 +106,21 @@ class HybridScanner(
         val modelInput = bitmap.scaledToMaxSide(MAX_INPUT_SIDE_PX)
         return try {
             ensureModelAvailable()
-            val request = generateTypedContentRequest(
-                generateContentRequest = GenerateContentRequest.Builder(
-                    ImagePart(modelInput),
-                    TextPart(buildPrompt(candidates, isoCode)),
-                ).apply {
-                    temperature = 0f
-                    topK = 1
-                    maxOutputTokens = MAX_OUTPUT_TOKENS
-                }.build(),
-                outputClass = CandidateReview::class,
-            )
+            val request = GenerateContentRequest.Builder(
+                ImagePart(modelInput),
+                TextPart(buildPrompt(candidates, isoCode) + "\nRespond with valid JSON only matching the structure: {\"r\": [{\"i\": int, \"p\": boolean, \"v\": \"string\"}]}"),
+            ).apply {
+                temperature = 0f
+                topK = 1
+                maxOutputTokens = MAX_OUTPUT_TOKENS
+            }.build()
             val candidate = generativeModel.generateContent(request).candidates.firstOrNull()
-            val review = candidate?.response ?: run {
-                Log.w(TAG, "No structured response, finishReason=${candidate?.finishReason}")
+            val responseText = candidate?.text ?: run {
+                Log.w(TAG, "No text response, finishReason=${candidate?.finishReason}")
                 return null
             }
+            val jsonText = responseText.substringAfter("```json", responseText).substringBefore("```", responseText).trim()
+            val review = Json.decodeFromString<CandidateReview>(jsonText)
             review.r
                 .filter { it.i in candidates.indices }
                 .associateBy { it.i }
@@ -183,9 +195,6 @@ class HybridScanner(
         check(status == FeatureStatus.AVAILABLE) {
             "Gemini Nano is not available on this device (status=$status)"
         }
-        check(generativeModel.isStructuredOutputFeatureAvailable()) {
-            "Structured output is not supported by the on-device model"
-        }
         modelReady = true
     }
 
@@ -214,29 +223,8 @@ class HybridScanner(
         generativeModel.close()
     }
 
-    // Short property names keep the generated JSON (and latency) small; @Guide carries meaning.
-    @Generable("Review of the numbers found by OCR")
-    data class CandidateReview(
-        @Guide(description = "One entry per listed number", maxItems = MAX_CANDIDATES)
-        val r: List<CandidateVerdict>,
-    )
-
-    @Generable("Verdict for one number found by OCR")
-    data class CandidateVerdict(
-        @Guide(description = "Index of the number in the list", minimum = 0.0, maximum = MAX_CANDIDATE_INDEX)
-        val i: Int,
-        @Guide(description = "true if the number is a price")
-        val p: Boolean,
-        @Guide(description = "Corrected price, digits and separators only, e.g. 74 or 1,200")
-        val v: String,
-    )
-
     companion object {
         private const val TAG = "HybridScanner"
-
-        /** Max candidates sent to the model per image. */
-        const val MAX_CANDIDATES = 30
-        private const val MAX_CANDIDATE_INDEX = 29.0
 
         /** ~12 tokens per verdict with short keys, so [MAX_CANDIDATES] fits with headroom. */
         private const val MAX_OUTPUT_TOKENS = 512

@@ -12,12 +12,26 @@ import com.google.mlkit.genai.prompt.GenerateContentRequest
 import com.google.mlkit.genai.prompt.GenerativeModel
 import com.google.mlkit.genai.prompt.ImagePart
 import com.google.mlkit.genai.prompt.TextPart
-import com.google.mlkit.genai.prompt.generateTypedContentRequest
-import com.google.mlkit.genai.schema.annotations.Generable
-import com.google.mlkit.genai.schema.annotations.Guide
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.util.UUID
 import kotlin.math.roundToInt
+
+
+@Serializable
+data class DetectedPriceList(
+    val p: List<DetectedPrice>,
+)
+
+@Serializable
+data class DetectedPrice(
+    val t: String,
+    val y1: Int,
+    val x1: Int,
+    val y2: Int,
+    val x2: Int,
+)
 
 /**
  * [TextScanner] backed by Gemini Nano via AICore (ML Kit GenAI Prompt API).
@@ -68,32 +82,38 @@ class AITextScanner(
         // AICore. Boxes are normalized, so they still map onto the original [bitmap] below.
         val modelInput = bitmap.scaledToMaxSide(MAX_INPUT_SIDE_PX)
 
-        val request = generateTypedContentRequest(
-            generateContentRequest = GenerateContentRequest.Builder(
-                ImagePart(modelInput),
-                TextPart(PROMPT),
-            ).apply {
-                temperature = 0f
-                topK = 1
-                maxOutputTokens = MAX_OUTPUT_TOKENS
-            }.build(),
-            outputClass = DetectedPriceList::class,
-        )
+        val request = GenerateContentRequest.Builder(
+            ImagePart(modelInput),
+            TextPart(PROMPT + "\nRespond with valid JSON only matching the structure: {\"p\": [{\"t\": \"string\", \"y1\": int, \"x1\": int, \"y2\": int, \"x2\": int}]}"),
+        ).apply {
+            temperature = 0f
+            topK = 1
+            maxOutputTokens = MAX_OUTPUT_TOKENS
+        }.build()
 
-        val detected = try {
+        val responseText = try {
             val candidate = generativeModel.generateContent(request).candidates.firstOrNull()
-            candidate?.response ?: run {
-                Log.w(TAG, "No structured response, finishReason=${candidate?.finishReason}")
+            val text = candidate?.text ?: run {
+                Log.w(TAG, "No text response, finishReason=${candidate?.finishReason}")
                 return emptyList()
             }
+            text
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            Log.w(TAG, "Failed to recognize prices with GenerativeModel structured output", e)
+            Log.w(TAG, "Failed to recognize prices with GenerativeModel", e)
             // Re-verify availability next time in case AICore state changed (e.g. model evicted).
             modelReady = false
             return emptyList()
         } finally {
             if (modelInput !== bitmap) modelInput.recycle()
+        }
+
+        val detected = try {
+            val jsonText = responseText.substringAfter("```json", responseText).substringBefore("```", responseText).trim()
+            Json.decodeFromString<DetectedPriceList>(jsonText)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to parse JSON response: $responseText", e)
+            return emptyList()
         }
 
         return detected.p.toScannedTextData(bitmap.width, bitmap.height)
@@ -117,9 +137,6 @@ class AITextScanner(
         val status = generativeModel.checkStatus()
         check(status == FeatureStatus.AVAILABLE) {
             "Gemini Nano is not available on this device (status=$status)"
-        }
-        check(generativeModel.isStructuredOutputFeatureAvailable()) {
-            "Structured output is not supported by the on-device model"
         }
         modelReady = true
     }
@@ -169,29 +186,6 @@ class AITextScanner(
     override fun close() {
         generativeModel.close()
     }
-
-    // Property names become the JSON keys the model has to generate, token by token, for every
-    // price. They are kept to 1-2 characters on purpose; the @Guide descriptions (prompt input,
-    // not output) carry the meaning.
-    @Generable("Price tags found in the image")
-    data class DetectedPriceList(
-        @Guide(description = "Every price found in the image. Empty if none.", maxItems = MAX_PRICES)
-        val p: List<DetectedPrice>,
-    )
-
-    @Generable("A single price and its bounding box, coordinates normalized to 0-1000")
-    data class DetectedPrice(
-        @Guide(description = "The price value, digits and separators only (no currency symbols or units), e.g. 900 or 1,299.99")
-        val t: String,
-        @Guide(description = "Top edge y (ymin)", minimum = 0.0, maximum = 1000.0)
-        val y1: Int,
-        @Guide(description = "Left edge x (xmin)", minimum = 0.0, maximum = 1000.0)
-        val x1: Int,
-        @Guide(description = "Bottom edge y (ymax)", minimum = 0.0, maximum = 1000.0)
-        val y2: Int,
-        @Guide(description = "Right edge x (xmax)", minimum = 0.0, maximum = 1000.0)
-        val x2: Int,
-    )
 
     companion object {
         private const val TAG = "AITextScanner"
