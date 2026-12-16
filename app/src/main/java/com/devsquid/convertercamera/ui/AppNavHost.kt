@@ -6,7 +6,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import com.devsquid.convertercamera.ui.camera.CameraScreen
+import com.devsquid.convertercamera.ui.appframe.AppFrame
 import com.devsquid.convertercamera.ui.selector.CurrencySelectorScreen
 import kotlinx.serialization.Serializable
 
@@ -25,7 +25,7 @@ fun AppNavHost(
     val activity = LocalActivity.current
     NavHost(navController = navController, startDestination = CameraRoute) {
         composable<CameraRoute> {
-            CameraScreen(
+            AppFrame(
                 onNavigateToSelectorRoute = { mode: Int ->
                     navController.navigate(SelectorRoute(mode))
                 },

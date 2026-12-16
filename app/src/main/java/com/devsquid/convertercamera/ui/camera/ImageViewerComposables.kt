@@ -1,4 +1,4 @@
-package com.devsquid.convertercamera.ui
+package com.devsquid.convertercamera.ui.camera
 
 import android.graphics.Bitmap
 import android.graphics.RectF
@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -25,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -35,17 +39,85 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.devsquid.convertercamera.ui.camera.OverlayText
+import com.devsquid.convertercamera.R
 import com.devsquid.convertercamera.ui.theme.Dimens
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.math.BigDecimal
 import kotlin.math.roundToInt
+
+
+@Composable
+fun DisplayImage(
+    coroutineScope: CoroutineScope,
+    capturedImage: Bitmap,
+    overlays: List<OverlayText>,
+    snackbarHostState: SnackbarHostState,
+    topBarHeight: Dp,
+    setOverlayHidden: (String, Boolean) -> Unit
+) {
+    var showOverlay by remember { mutableStateOf(true) }
+    val priceTagHiddenMessage = stringResource(R.string.price_tag_hidden)
+    val undoLabel = stringResource(R.string.undo)
+
+    val onPriceTagLongPressed: (OverlayText) -> Unit = { overlay ->
+        // Replace any visible snackbar so Undo always targets the latest hidden tag.
+        snackbarHostState.currentSnackbarData?.dismiss()
+        if (overlay.hidden) {
+            setOverlayHidden(overlay.id, false)
+        } else {
+            setOverlayHidden(overlay.id, true)
+            coroutineScope.launch {
+                val result = snackbarHostState.showSnackbar(
+                    message = priceTagHiddenMessage,
+                    actionLabel = undoLabel,
+                    duration = SnackbarDuration.Short
+                )
+                if (result == SnackbarResult.ActionPerformed) {
+                    setOverlayHidden(overlay.id, false)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(capturedImage) {
+        // A pending undo refers to the previous image, so drop it. Other snackbars
+        // (e.g. "No price tags found", shown as the image is cleared) are left alone.
+        snackbarHostState.currentSnackbarData
+            ?.takeIf { it.visuals.message == priceTagHiddenMessage }
+            ?.dismiss()
+        showOverlay = true
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        ZoomableImageViewer(
+            bitmap = capturedImage,
+            overlays = overlays,
+            showOverlay = showOverlay,
+            modifier = Modifier.fillMaxSize().clip(viewfinderBorder),
+            onPriceTapped = { },
+            onPriceLongTapped = onPriceTagLongPressed
+        )
+
+        OverlayToggleSwitch(
+            showConverted = showOverlay,
+            enabled = true,
+            onToggle = { showOverlay = it },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = topBarHeight + Dimens.paddingSmall)
+        )
+    }
+}
 
 /** Minimum zoom: the entire image fits inside the viewer. */
 private const val MIN_SCALE_FIT = 1f

@@ -70,7 +70,6 @@ dependencies {
     implementation(libs.play.services.mlkit.text.recognition.chinese)
     implementation(libs.play.services.mlkit.text.recognition.korean)
     implementation(libs.mlkit.genai.prompt)
-    ksp(libs.mlkit.genai.schema.compiler)
 
     annotationProcessor(libs.androidx.room.compiler)
     ksp(libs.androidx.room.compiler)

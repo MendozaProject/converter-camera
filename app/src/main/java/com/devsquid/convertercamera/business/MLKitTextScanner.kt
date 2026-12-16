@@ -6,6 +6,7 @@ import android.graphics.ImageFormat
 import android.graphics.RectF
 import androidx.camera.core.ImageProxy
 import androidx.core.graphics.scale
+import com.devsquid.convertercamera.business.MLKitTextScanner.Companion.toToken
 import com.devsquid.convertercamera.business.TextScanner.ScannedTextData
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text

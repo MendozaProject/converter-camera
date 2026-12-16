@@ -13,6 +13,7 @@ import com.devsquid.convertercamera.database.SessionRepository
 import com.devsquid.convertercamera.domain.CurrencyRepository
 import com.devsquid.convertercamera.remote.ApiInterface
 import com.devsquid.convertercamera.remote.FetchCurrencyDataTask
+import com.devsquid.convertercamera.ui.appframe.AppFrameViewModel
 import com.devsquid.convertercamera.ui.camera.Camera
 import com.devsquid.convertercamera.ui.camera.CameraViewModel
 import com.devsquid.convertercamera.ui.selector.CurrencySelectorViewModel
@@ -48,6 +49,7 @@ val appModule = module {
     single { SessionRepository(get(), get(), androidContext()) }
     single { PriceConverter(get()) }
     single { Camera(get()) }
+    viewModelOf(::AppFrameViewModel)
     viewModelOf(::CameraViewModel)
     viewModelOf(::CurrencySelectorViewModel)
 }
